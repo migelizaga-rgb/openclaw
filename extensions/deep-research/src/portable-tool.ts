@@ -3,7 +3,12 @@ import { Type } from "typebox";
 import type { ResearchRequest } from "./contract.js";
 import type { ResearchExecution } from "./execution.js";
 import type { ResearchMemo } from "./jobs.js";
-import { runPortableResearch, SearchRefused, type ResearchIO } from "./portable.js";
+import {
+  runPortableResearch,
+  SearchRefused,
+  SourceUnreadable,
+  type ResearchIO,
+} from "./portable.js";
 import { parseValue } from "./validation.js";
 
 const fetchSchema = Type.Object(
@@ -16,7 +21,11 @@ const fetchSchema = Type.Object(
   { additionalProperties: true },
 );
 const searchHitSchema = Type.Object(
-  { url: Type.String(), title: Type.Optional(Type.String()) },
+  {
+    url: Type.String(),
+    title: Type.Optional(Type.String()),
+    snippet: Type.Optional(Type.String()),
+  },
   { additionalProperties: true },
 );
 const searchSchema = Type.Union([
@@ -32,7 +41,12 @@ const searchSchema = Type.Union([
 const toolEnvelopeSchema = Type.Object(
   {
     ok: Type.Boolean(),
-    error: Type.Optional(Type.Object({ code: Type.String() }, { additionalProperties: true })),
+    error: Type.Optional(
+      Type.Object(
+        { code: Type.String(), message: Type.Optional(Type.String()) },
+        { additionalProperties: true },
+      ),
+    ),
     retrievedAt: Type.Optional(Type.String()),
     output: Type.Optional(Type.Object({ details: Type.Unknown() }, { additionalProperties: true })),
   },
@@ -88,6 +102,9 @@ export async function executePortableResearch(
           ? "Web search needs approval. Provide source links to continue without searching."
           : "Web search isn’t available in this conversation. Check your search settings or provide source links.",
       );
+    }
+    if (name === "web_fetch" && !response.ok && response.error?.message) {
+      throw new SourceUnreadable(response.error.message.slice(0, 200));
     }
     if (!response.ok || !response.output) {
       throw new Error(`${name} unavailable under current tool policy`);
@@ -148,7 +165,9 @@ export async function executePortableResearch(
           (await invoke("web_search", { query, count: 5 }, workSignal)).details,
         );
         const hits = "results" in result ? result.results : (result.citations ?? []);
-        return hits.map((hit) => ({ url: hit.url, title: hit.title ?? hit.url }));
+        return hits.map(({ url, title, snippet }) =>
+          Object.assign({ url, title: title ?? url }, snippet ? { snippet } : {}),
+        );
       },
       fetch: async (url, workSignal) => {
         const receipt = await invoke(

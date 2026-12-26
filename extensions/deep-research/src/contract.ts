@@ -73,7 +73,7 @@ export type ResearchSource = {
   text: string;
   retrievedAt?: string;
   fingerprint: string;
-  extraction: "web-fetch-text-v1" | "supplied-text-v1";
+  extraction: "web-fetch-text-v1" | "search-excerpt-v1" | "supplied-text-v1";
 };
 export type ResearchFinding = {
   statement: string;

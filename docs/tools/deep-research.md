@@ -33,7 +33,8 @@ still apply.
 - **Quotes and citations** for each finding. A separate model pass checks whether the quotes support the
   finding, and points out conflicts between sources.
 - **An Unresolved section** when data is missing, a page cannot be read, or the budget runs out. The
-  report is then partial.
+  report is then partial. A page that cannot be read is listed with the reason. If web search
+  returned an excerpt of it, the excerpt is used and its title starts with `[Search excerpt only]`.
 - **Saved reports** for seven days, up to 32 jobs per conversation.
 
 These checks do not prove that a report is true or complete. Check important claims yourself.

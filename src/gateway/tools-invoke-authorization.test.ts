@@ -8,6 +8,7 @@ import {
 } from "../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
+import { withPublicToolReason } from "../agents/tool-public-error.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { callGatewayTool, readGatewayToolOperatorScopes } from "../agents/tools/gateway.js";
@@ -273,6 +274,23 @@ it.each([
     });
   },
 );
+
+it("returns only a tool's declared public failure reason", async () => {
+  await withToolsInvokeTestState({ label: "public-tool-reason" }, async () => {
+    runtime.createTools.mockResolvedValueOnce([
+      {
+        name: "plugin_doctor",
+        parameters: Type.Object({}),
+        execute: vi.fn(async () => {
+          throw withPublicToolReason(new Error("secret remote body"), "Web fetch failed: HTTP 403");
+        }),
+      },
+    ]);
+    const response = await postToolsInvoke({ name: "plugin_doctor" });
+    expect(response.status).toBe(500);
+    expectRpcFailure(await response.json(), { message: "Web fetch failed: HTTP 403" });
+  });
+});
 
 it.each(["HTTP", "WebSocket"] as const)(
   "reports a gated tool as blocked before hooks over %s",

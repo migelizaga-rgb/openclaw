@@ -154,7 +154,8 @@ must target a private or internal endpoint, and `http://` is accepted only there
 
 **Documents.** PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and
 PowerPoint (`.ppt`, `.pptx`) files are sent to the fetch provider to read. Without a
-provider, `web_fetch` reports that it cannot read the document.
+provider, `web_fetch` reads the text of PDFs itself with the `document-extract` plugin
+(up to 20 pages, no OCR) and reports that it cannot read the other document types.
 
 Provider selection:
 

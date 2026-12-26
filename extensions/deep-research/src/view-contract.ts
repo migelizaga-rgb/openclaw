@@ -7,7 +7,7 @@ export type ResearchObservation = {
     url?: string;
     text: string;
     retrievedAt?: string;
-    extraction: "web-fetch-text-v1" | "supplied-text-v1";
+    extraction: "web-fetch-text-v1" | "search-excerpt-v1" | "supplied-text-v1";
   }>;
 };
 export type ResearchViewSource = {

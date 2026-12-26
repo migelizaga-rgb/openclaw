@@ -29,6 +29,7 @@ import {
   type LookupFn,
 } from "../../infra/net/ssrf.js";
 import { logDebug, logWarn } from "../../logger.js";
+import { extractPdfContent } from "../../media/pdf-extract.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
@@ -48,6 +49,7 @@ import {
   type PrivateTempFileOptions,
 } from "../sessions/tools/private-temp-file.js";
 import { formatFullOutputFooter } from "../sessions/tools/tool-contracts.js";
+import { withPublicToolReason } from "../tool-public-error.js";
 import { setToolTerminalPresentation } from "../tool-terminal-presentation.js";
 import type { AnyAgentTool } from "./common.js";
 import {
@@ -95,6 +97,7 @@ const WEB_FETCH_PROGRESS_TEXT = "Fetching page content...";
 const DEFAULT_ERROR_MAX_CHARS = 4_000;
 const DEFAULT_ERROR_MAX_BYTES = 64_000;
 const WEB_FETCH_SPILL_MAX_CHARS = 2_000_000;
+const WEB_FETCH_PDF_MAX_PAGES = 20;
 const WEB_FETCH_FIELD_MAX_CHARS = 256;
 const WEB_FETCH_METADATA_MAX_CHARS = 512;
 const WEB_FETCH_RESULT_URL_MAX_CHARS = 2_048;
@@ -180,6 +183,54 @@ type WebFetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["
 const loadMediaFetch = createLazyPromise(() => import("../../media/fetch.js"));
 const loadWebFetchRuntime = createLazyPromise(() => import("../../web-fetch/runtime.js"));
 const loadWebGuardedFetch = createLazyPromise(() => import("./web-guarded-fetch.js"));
+
+/** AWS WAF and Cloudflare mark challenge responses; these are refusals, not empty pages. */
+function isBotChallenge(res: Response): boolean {
+  return (
+    res.headers.get("x-amzn-waf-action") === "challenge" ||
+    res.headers.get("cf-mitigated") === "challenge"
+  );
+}
+
+async function readPdfText(params: {
+  res: Response;
+  maxBytes: number;
+  config: Parameters<typeof extractPdfContent>[0]["config"];
+  signal: AbortSignal | undefined;
+}): Promise<{ text: string; truncated: boolean; warning: string | undefined }> {
+  const fail = (message: string, cause?: unknown) =>
+    withPublicToolReason(new Error(message, { cause }), message);
+  const { bytes, truncated } = await readResponseBytes(params.res, { maxBytes: params.maxBytes });
+  if (truncated) {
+    throw fail(`Web fetch could not read the whole PDF document (limit ${params.maxBytes} bytes)`);
+  }
+  let extracted: Awaited<ReturnType<typeof extractPdfContent>>;
+  try {
+    extracted = await extractPdfContent({
+      buffer: Buffer.from(bytes),
+      maxPages: WEB_FETCH_PDF_MAX_PAGES,
+      // Text only: never render page images.
+      maxPixels: 1,
+      minTextChars: 0,
+      ...(params.config ? { config: params.config } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    throw fail("Web fetch could not extract text from this PDF document", error);
+  }
+  if (!extracted.text.trim()) {
+    throw fail("Web fetch found no text in this PDF document (it may be scanned images)");
+  }
+  const pages = extracted.metadata?.pages;
+  return {
+    text: extracted.text,
+    truncated: Boolean(pages?.truncated || extracted.metadata?.textTruncated),
+    warning: pages?.truncated
+      ? `Only ${pages.processed.length} of ${pages.total} PDF pages were read.`
+      : undefined,
+  };
+}
 
 function resolveFetchConfig(cfg?: OpenClawConfig): WebFetchConfig {
   return resolveWebProviderConfig(cfg, "fetch") as NonNullable<WebFetchConfig> | undefined;
@@ -664,14 +715,22 @@ export function createWebFetchTool(options?: {
             });
             finalUrl = directFetch.finalUrl;
           } catch (error) {
-            if (error instanceof SsrFBlockedError || signal?.aborted) {
+            if (error instanceof SsrFBlockedError) {
+              throw withPublicToolReason(error, "Web fetch blocked by network policy");
+            }
+            if (signal?.aborted) {
               throw error;
             }
             const payload = await fetchProviderPayload(finalUrl);
             if (payload) {
               return payload;
             }
-            throw error;
+            throw withPublicToolReason(
+              error,
+              error instanceof Error && error.name === "TimeoutError"
+                ? "Web fetch timed out"
+                : "Web fetch failed: network error",
+            );
           }
 
           const { response: res, release, signal: extractionSignal = signal } = directFetch;
@@ -703,7 +762,12 @@ export function createWebFetchTool(options?: {
                 detail || res.statusText,
                 DEFAULT_ERROR_MAX_CHARS,
               );
-              throw new Error(`Web fetch failed (${res.status}): ${wrappedDetail.text}`);
+              throw withPublicToolReason(
+                new Error(`Web fetch failed (${res.status}): ${wrappedDetail.text}`),
+                isBotChallenge(res)
+                  ? `Web fetch blocked by a bot check (HTTP ${res.status})`
+                  : `Web fetch failed: HTTP ${res.status}`,
+              );
             }
 
             const contentType = normalizeContentType(res.headers.get("content-type"));
@@ -733,10 +797,40 @@ export function createWebFetchTool(options?: {
               if (payload) {
                 return payload;
               }
-              throw new Error(
-                "Web fetch can't read this document without a service that extracts its text. " +
-                  "Learn more: https://docs.openclaw.ai/tools/web-fetch#firecrawl-fallback",
-              );
+              if (resolvedMime !== "application/pdf") {
+                const message = "Web fetch can't read this document type without a fetch provider";
+                throw withPublicToolReason(
+                  new Error(
+                    `${message}. Learn more: https://docs.openclaw.ai/tools/web-fetch#firecrawl-fallback`,
+                  ),
+                  message,
+                );
+              }
+              const pdf = await readPdfText({
+                res,
+                // PDFs are often larger than web pages; an operator-set limit still wins.
+                maxBytes:
+                  executionFetch?.maxResponseBytes === undefined
+                    ? FETCH_MAX_RESPONSE_BYTES_MAX
+                    : maxResponseBytes,
+                config,
+                signal: extractionSignal,
+              });
+              throwIfFetchAborted(signal);
+              return await buildWebFetchPayload({
+                payload: {
+                  finalUrl,
+                  status: res.status,
+                  contentType: resolvedMime,
+                  extractor: "pdf",
+                  ...pdf,
+                },
+                requestedUrl: url,
+                extractMode,
+                maxChars: fetchMaxChars,
+                tookMs: Date.now() - start,
+                output: fetchOutput,
+              });
             }
 
             const bodyResult = await readResponseText(res, { maxBytes: maxResponseBytes });
@@ -791,8 +885,13 @@ export function createWebFetchTool(options?: {
                 if (!basic?.text) {
                   const providerLabel =
                     (await resolveProviderFallback())?.provider.label ?? "provider fallback";
-                  throw new Error(
-                    `Web fetch extraction failed: Readability, ${providerLabel}, and basic HTML cleanup returned no content.`,
+                  throw withPublicToolReason(
+                    new Error(
+                      `Web fetch extraction failed: Readability, ${providerLabel}, and basic HTML cleanup returned no content.`,
+                    ),
+                    isBotChallenge(res)
+                      ? `Web fetch blocked by a bot check (HTTP ${res.status})`
+                      : "Web fetch found no readable text on the page",
                   );
                 }
                 extracted = { ...basic, extractor: "raw-html" };

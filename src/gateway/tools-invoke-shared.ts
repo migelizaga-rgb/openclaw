@@ -18,6 +18,7 @@ import { isKnownCoreToolId } from "../agents/tool-catalog.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
 import { hasToolActionSelector } from "../agents/tool-operation-identity.js";
+import { readPublicToolReason } from "../agents/tool-public-error.js";
 import {
   AUTOMATIONS_TOOL_NAME,
   isAutomationsToolName,
@@ -707,7 +708,7 @@ async function invokeGatewayToolWithSignal(
     if (!params.signal?.aborted) {
       logWarn(`tools-invoke: tool execution failed: ${String(err)}`);
     }
-    return failure(500, "tool_error", "tool execution failed");
+    return failure(500, "tool_error", readPublicToolReason(err) ?? "tool execution failed");
   }
 }
 

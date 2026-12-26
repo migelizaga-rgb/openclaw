@@ -62,6 +62,14 @@ export function evidenceProblem(
   return undefined;
 }
 
+const EXTERNAL_FRAME =
+  /<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>\n(?:(?:Source|Task|From|Subject): [^\n]*\n)+---\n([\s\S]*?)\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/u;
+
+/** The remote text inside a web tool's untrusted-content wrapper. */
+export function externalBody(value: string): string {
+  return EXTERNAL_FRAME.exec(value)?.[1] ?? value;
+}
+
 export function researchFindingKey(value: string): string {
   return value.replace(/\s+/gu, " ").trim();
 }
